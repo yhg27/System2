@@ -65,6 +65,30 @@ public class DroneRecordSpotlight : MonoBehaviour
         SetBeamActive(false);
     }
 
+    /// <summary>
+    /// Public method to setup the spotlight component programmatically.
+    /// </summary>
+    public void SetupSpotlight(Light lightComponent, Renderer coneMeshRenderer = null, Transform coneMeshRoot = null)
+    {
+        recordLight = lightComponent;
+        coneRenderer = coneMeshRenderer;
+        coneRoot = coneMeshRoot;
+        ApplySettings();
+    }
+
+    /// <summary>
+    /// Configure the spotlight settings programmatically.
+    /// </summary>
+    public void ConfigureSpotlight(Color color, float intensity, float range, float angle, float thickness)
+    {
+        lightColor = color;
+        this.intensity = intensity;
+        this.range = range;
+        spotAngle = angle;
+        beamThickness = thickness;
+        ApplySettings();
+    }
+
     private void SetBeamActive(bool active)
     {
         if (recordLight != null)

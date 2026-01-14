@@ -127,17 +127,17 @@ namespace Points
 			// 	_currentDepth = Mathf.Clamp(_currentDepth + delta, _manager.MinDepth, _manager.MaxDepth);
 			// }
 
-			bool aBtn = ReadButton(_rightHand, CommonUsages.primaryButton);
-			bool bBtn = ReadButton(_rightHand, CommonUsages.secondaryButton);
+			bool aBtn = ReadButton(_rightHand, CommonUsages.primaryButton);   // A button - NOW DECREASE depth
+			bool bBtn = ReadButton(_rightHand, CommonUsages.secondaryButton); // B button - NOW INCREASE depth
 			if (EdgePressed(aBtn, ref _aPrev) || (aBtn && Time.time >= _nextRepeatTimeA))
 			{
-				_currentDepth = Mathf.Clamp(_currentDepth + _manager.DepthStep * precisionMul, _manager.MinDepth, _manager.MaxDepth);
+				_currentDepth = Mathf.Clamp(_currentDepth - _manager.DepthStep * precisionMul, _manager.MinDepth, _manager.MaxDepth); // DECREASE
 				_manager.TickHaptics();
 				_nextRepeatTimeA = Time.time + _repeatDelay;
 			}
 			if (EdgePressed(bBtn, ref _bPrev) || (bBtn && Time.time >= _nextRepeatTimeB))
 			{
-				_currentDepth = Mathf.Clamp(_currentDepth - _manager.DepthStep * precisionMul, _manager.MinDepth, _manager.MaxDepth);
+				_currentDepth = Mathf.Clamp(_currentDepth + _manager.DepthStep * precisionMul, _manager.MinDepth, _manager.MaxDepth); // INCREASE
 				_manager.TickHaptics();
 				_nextRepeatTimeB = Time.time + _repeatDelay;
 			}

@@ -370,35 +370,61 @@ namespace Points
 		
 		Debug.Log($"[AddPointToRoute] Trying to add waypoint {pointHandle.Id}. Route null? {activeRoute == null}, Route empty? {activeRoute?.IsEmpty}, Point count: {activeRoute?.PointCount}");
 
-		// THESIS FEATURE: Enforce that the first point must be the Start point
-		// Only check if route is empty AND Start point is NOT already in the route
+		// SOLUTION 1: Auto-Insert Start Point
+		// When route is empty and user clicks any waypoint, automatically insert Start point first
+		bool startPointAutoInserted = false;
 		if ((activeRoute == null || activeRoute.IsEmpty))
 		{
-			Debug.Log($"[AddPointToRoute] Route is empty - enforcing Start point first rule");
-			// Route is empty - user MUST select Start point first
+			Debug.Log($"[AddPointToRoute] Route is empty - auto-inserting Start point before first waypoint");
+			
+			// Get Start point
 			var startPoint = _pathManager.GetStartPoint();
 			if (startPoint != null)
 			{
-				// Show error: first point must be Start point
-				Debug.LogWarning("PathModeController: First point must be the Start point!");
-				_warningPopup?.ShowMessage("Please select the Start point as the first point in your path");
-				ProvideHapticFeedback(_hapticAmplitude * 0.2f, _hapticDuration * 2f);
-				return;
+				// Create route if needed
+				if (activeRoute == null)
+				{
+					_pathManager.StartNewRoute();
+					activeRoute = _pathManager.ActiveRoute;
+				}
+				
+				// Auto-insert Start point at the beginning
+				activeRoute.AddPoint(startPoint.PointId); // Add Start point (-1)
+				startPointAutoInserted = true;
+				Debug.Log($"[AddPointToRoute] Auto-inserted Start point. Route now has {activeRoute.PointCount} point(s)");
+				
+				// Update Start point visual state
+				startPoint.UpdateVisualState();
+				
+				// Update path renderer to show the Start point
+				if (_pathRenderer != null)
+				{
+					_pathRenderer.UpdateActiveRoute();
+				}
 			}
-			// else: No Start point in scene, allow any first point (fallback)
-			Debug.Log("[AddPointToRoute] No Start point in scene - allowing any first point");
+			else
+			{
+				// No Start point in scene - allow any first point (fallback)
+				Debug.Log("[AddPointToRoute] No Start point in scene - allowing any first point");
+			}
 		}
 		else
 		{
-			Debug.Log($"[AddPointToRoute] Route has {activeRoute.PointCount} points - skipping Start validation, continuing with normal flow");
+			Debug.Log($"[AddPointToRoute] Route has {activeRoute.PointCount} points - continuing with normal flow");
 		}
 
 		// Determine the "from" point ID for validation
 		int fromPointId = -1;
 		
-		if (activeRoute == null || activeRoute.IsEmpty)
+		// After auto-insert, route should have Start point, so fromPointId should be -1
+		if (startPointAutoInserted)
 		{
-			// First connection - should start from Start point
+			// Start point was just auto-inserted, so validate from Start point
+			fromPointId = -1; // Start point ID
+		}
+		else if (activeRoute == null || activeRoute.IsEmpty)
+		{
+			// Fallback: no Start point in scene
 			var startPoint = _pathManager.GetStartPoint();
 			if (startPoint != null)
 			{

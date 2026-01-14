@@ -33,6 +33,8 @@ namespace Experiment
                 return;
             }
 
+            Debug.Log("[ExperimentSubmitButton] Submit button clicked. Calling SubmitTrial()...");
+
             // Submit trial data
             experimentManager.SubmitTrial();
 
@@ -42,7 +44,7 @@ namespace Experiment
                 _confirmationPopup.Show();
             }
 
-            Debug.Log("[ExperimentSubmitButton] Trial submitted successfully!");
+            Debug.Log("[ExperimentSubmitButton] SubmitTrial() call completed.");
         }
 
         private void OnDestroy()

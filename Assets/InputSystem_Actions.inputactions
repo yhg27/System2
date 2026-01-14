@@ -104,6 +104,15 @@
                     "processors": "",
                     "interactions": "",
                     "initialStateCheck": false
+                },
+                {
+                    "name": "Turn",
+                    "type": "Value",
+                    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                    "expectedControlType": "Vector2",
+                    "processors": "",
+                    "interactions": "",
+                    "initialStateCheck": true
                 }
             ],
             "bindings": [
@@ -499,7 +508,7 @@
                     "interactions": "",
                     "processors": "",
                     "groups": "",
-                    "action": "FlyUp",
+                    "action": "FlyDown",
                     "isComposite": false,
                     "isPartOfComposite": false
                 },
@@ -510,7 +519,7 @@
                     "interactions": "",
                     "processors": "",
                     "groups": "",
-                    "action": "FlyUp",
+                    "action": "FlyDown",
                     "isComposite": false,
                     "isPartOfComposite": false
                 },
@@ -521,7 +530,7 @@
                     "interactions": "",
                     "processors": "",
                     "groups": "",
-                    "action": "FlyDown",
+                    "action": "FlyUp",
                     "isComposite": false,
                     "isPartOfComposite": false
                 },
@@ -532,7 +541,18 @@
                     "interactions": "",
                     "processors": "",
                     "groups": "",
-                    "action": "FlyDown",
+                    "action": "FlyUp",
+                    "isComposite": false,
+                    "isPartOfComposite": false
+                },
+                {
+                    "name": "",
+                    "id": "turn-right-thumbstick-001",
+                    "path": "<XRController>{RightHand}/{Primary2DAxis}",
+                    "interactions": "",
+                    "processors": "",
+                    "groups": "XR",
+                    "action": "Turn",
                     "isComposite": false,
                     "isPartOfComposite": false
                 }

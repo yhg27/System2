@@ -98,7 +98,9 @@ namespace Experiment
 
         private void Start()
         {
-            StartTrial();
+            // Trial no longer starts automatically - user must press Start button
+            // StartTrial(); // REMOVED: Now started manually via Start button
+            Debug.Log($"[ExperimentDataManager] Ready. Waiting for Start button to begin trial: {participantID} - {taskVariant}");
         }
 
         private void Update()
@@ -118,8 +120,35 @@ namespace Experiment
 
         #region Trial Control
 
-        private void StartTrial()
+        /// <summary>
+        /// Start the trial and begin tracking data.
+        /// Called when user presses the Start button on wrist menu.
+        /// </summary>
+        public void StartTrial()
         {
+            if (_trialActive)
+            {
+                Debug.LogWarning("[ExperimentDataManager] Trial already active! Cannot start again.");
+                return;
+            }
+
+            // Reset tracking data
+            _waypoints.Clear();
+            _segments.Clear();
+            _eventLog.Clear();
+            _movementSamples.Clear();
+            _totalPointsPlaced = 0;
+            _totalPointsDeleted = 0;
+            _placementBlockedCount = 0;
+            _segmentBlockedCount = 0;
+            _totalDistanceMoved = 0f;
+            _droneFlightStartTime = -1f;
+            _droneFlightDuration = 0f;
+            _droneFlightSuccess = false;
+            _pointTypeCount[PointType.FlyThrough] = 0;
+            _pointTypeCount[PointType.StopAndRotate] = 0;
+            _pointTypeCount[PointType.Record360] = 0;
+
             _trialActive = true;
             _trialStartTime = Time.time;
             _lastMovementSampleTime = 0f;
@@ -128,9 +157,17 @@ namespace Experiment
             {
                 _lastCameraPosition = _mainCamera.transform.position;
             }
+            else
+            {
+                Debug.LogWarning("[ExperimentDataManager] Main camera reference is null! Camera movement tracking may not work.");
+            }
 
             LogEvent("TrialStarted");
-            Debug.Log($"[ExperimentDataManager] Trial started: {participantID} - {taskVariant}");
+            Debug.Log("[ExperimentDataManager] ========================================");
+            Debug.Log($"[ExperimentDataManager] TRIAL STARTED: {participantID} - {taskVariant}");
+            Debug.Log($"[ExperimentDataManager] Start time: {Time.time}");
+            Debug.Log($"[ExperimentDataManager] Data collection is now active.");
+            Debug.Log("[ExperimentDataManager] ========================================");
         }
 
         /// <summary>
@@ -141,9 +178,14 @@ namespace Experiment
         {
             if (!_trialActive)
             {
-                Debug.LogWarning("[ExperimentDataManager] Trial already submitted!");
+                Debug.LogWarning("[ExperimentDataManager] ========================================");
+                Debug.LogWarning("[ExperimentDataManager] SUBMIT FAILED: No active trial!");
+                Debug.LogWarning("[ExperimentDataManager] You must click the START button first to begin data collection.");
+                Debug.LogWarning("[ExperimentDataManager] ========================================");
                 return;
             }
+
+            Debug.Log("[ExperimentDataManager] Submitting trial data...");
 
             // Create segment from last waypoint → End point BEFORE setting _trialActive to false
             // (OnSegmentCreated checks _trialActive)
@@ -153,9 +195,26 @@ namespace Experiment
             LogEvent("TrialSubmitted");
 
             // Save data
-            string filePath = SaveTrialData();
-
-            Debug.Log($"[ExperimentDataManager] Trial complete! Data saved to: {filePath}");
+            try
+            {
+                Debug.Log($"[ExperimentDataManager] About to call SaveTrialData()...");
+                Debug.Log($"[ExperimentDataManager] Waypoints count: {_waypoints.Count}");
+                Debug.Log($"[ExperimentDataManager] Segments count: {_segments.Count}");
+                Debug.Log($"[ExperimentDataManager] Event log count: {_eventLog.Count}");
+                
+                string filePath = SaveTrialData();
+                Debug.Log($"[ExperimentDataManager] ========================================");
+                Debug.Log($"[ExperimentDataManager] Trial complete! Data saved to: {filePath}");
+                Debug.Log($"[ExperimentDataManager] ========================================");
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[ExperimentDataManager] ========================================");
+                Debug.LogError($"[ExperimentDataManager] CRITICAL ERROR: Failed to save trial data!");
+                Debug.LogError($"[ExperimentDataManager] Error: {e.Message}");
+                Debug.LogError($"[ExperimentDataManager] Stack trace: {e.StackTrace}");
+                Debug.LogError($"[ExperimentDataManager] ========================================");
+            }
         }
         
         private void CreateEndSegment()
@@ -427,6 +486,12 @@ namespace Experiment
 
         private string SaveTrialData()
         {
+            // Validate that we have trial data
+            if (_trialStartTime <= 0)
+            {
+                throw new System.InvalidOperationException("Cannot save trial data: Trial was never started. _trialStartTime is invalid.");
+            }
+
             float trialDuration = Time.time - _trialStartTime;
             var pathMetrics = CalculatePathMetrics();
             var activeWaypoints = _waypoints.Where(w => !w.wasDeleted).ToList();
@@ -487,8 +552,21 @@ namespace Experiment
                 eventLog = _eventLog
             };
 
+            // Validate JSON serialization
+            if (trialData == null)
+            {
+                throw new System.Exception("Trial data is null - cannot serialize to JSON");
+            }
+
             // Serialize to JSON
             string json = JsonUtility.ToJson(trialData, true);
+            
+            if (string.IsNullOrEmpty(json))
+            {
+                throw new System.Exception("JSON serialization returned null or empty string");
+            }
+            
+            Debug.Log($"[ExperimentDataManager] JSON serialized successfully. Length: {json.Length} characters");
 
             // Determine save path with timestamp to avoid overwriting
             string folderPath = GetSaveFolderPath();
@@ -500,16 +578,110 @@ namespace Experiment
             Directory.CreateDirectory(folderPath);
 
             // Write to file
-            File.WriteAllText(fullPath, json);
+            try
+            {
+                // Verify directory was created
+                if (!Directory.Exists(folderPath))
+                {
+                    Debug.LogError($"[ExperimentDataManager] ERROR: Directory does not exist after creation: {folderPath}");
+                    throw new System.Exception($"Failed to create directory: {folderPath}");
+                }
 
-            Debug.Log($"[ExperimentDataManager] Saved trial data to: {fullPath}");
+                Debug.Log($"[ExperimentDataManager] Writing file to: {fullPath}");
+                Debug.Log($"[ExperimentDataManager] File size: {json.Length} bytes");
+                
+                File.WriteAllText(fullPath, json);
+                
+                // Verify file was actually written
+                if (!File.Exists(fullPath))
+                {
+                    Debug.LogError($"[ExperimentDataManager] ERROR: File does not exist after write operation!");
+                    throw new System.Exception($"File write appeared to succeed but file not found: {fullPath}");
+                }
+
+                // Get file info to confirm
+                FileInfo fileInfo = new FileInfo(fullPath);
+                Debug.Log($"[ExperimentDataManager] File verified. Size on disk: {fileInfo.Length} bytes");
+                
+                // Log with clear formatting for easy copy-paste
+                Debug.Log($"[ExperimentDataManager] ========================================");
+                Debug.Log($"[ExperimentDataManager] TRIAL DATA SAVED SUCCESSFULLY!");
+                Debug.Log($"[ExperimentDataManager] File: {fileName}");
+                Debug.Log($"[ExperimentDataManager] Full Path: {fullPath}");
+                Debug.Log($"[ExperimentDataManager] File Size: {fileInfo.Length} bytes");
+                Debug.Log($"[ExperimentDataManager] ========================================");
+                
+                // Also log the persistent data path for reference
+                Debug.Log($"[ExperimentDataManager] Persistent Data Path: {Application.persistentDataPath}");
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[ExperimentDataManager] ========================================");
+                Debug.LogError($"[ExperimentDataManager] ERROR saving trial data!");
+                Debug.LogError($"[ExperimentDataManager] Error Message: {e.Message}");
+                Debug.LogError($"[ExperimentDataManager] Attempted path: {fullPath}");
+                Debug.LogError($"[ExperimentDataManager] Directory exists: {Directory.Exists(folderPath)}");
+                Debug.LogError($"[ExperimentDataManager] Stack trace: {e.StackTrace}");
+                Debug.LogError($"[ExperimentDataManager] ========================================");
+                throw;
+            }
+            
             return fullPath;
+        }
+
+        /// <summary>
+        /// Gets the folder path where JSON files are saved. Useful for debugging.
+        /// </summary>
+        public string GetCurrentSaveFolder()
+        {
+            return GetSaveFolderPath();
+        }
+
+        /// <summary>
+        /// Gets the persistent data path base directory. Useful for finding saved files.
+        /// </summary>
+        public string GetPersistentDataPath()
+        {
+            return Application.persistentDataPath;
+        }
+
+        /// <summary>
+        /// Diagnostic method to check if files exist in the save folder.
+        /// Call this from Unity Console or Inspector to debug file saving issues.
+        /// </summary>
+        [ContextMenu("Check Saved Files")]
+        public void CheckSavedFiles()
+        {
+            string folderPath = GetSaveFolderPath();
+            Debug.Log($"[ExperimentDataManager] ========================================");
+            Debug.Log($"[ExperimentDataManager] DIAGNOSTIC: Checking saved files");
+            Debug.Log($"[ExperimentDataManager] Folder path: {folderPath}");
+            Debug.Log($"[ExperimentDataManager] Folder exists: {Directory.Exists(folderPath)}");
+            Debug.Log($"[ExperimentDataManager] Persistent data path: {Application.persistentDataPath}");
+            
+            if (Directory.Exists(folderPath))
+            {
+                string[] files = Directory.GetFiles(folderPath, "*.json");
+                Debug.Log($"[ExperimentDataManager] Found {files.Length} JSON files:");
+                foreach (string file in files)
+                {
+                    FileInfo info = new FileInfo(file);
+                    Debug.Log($"[ExperimentDataManager]   - {Path.GetFileName(file)} ({info.Length} bytes, modified: {info.LastWriteTime})");
+                }
+            }
+            else
+            {
+                Debug.LogWarning($"[ExperimentDataManager] WARNING: Save folder does not exist!");
+            }
+            Debug.Log($"[ExperimentDataManager] ========================================");
         }
 
         private string GetSaveFolderPath()
         {
             string basePath = Application.persistentDataPath;
-            string experimentFolder = Path.Combine(basePath, "RoomView_Staircase");
+            // Use actual task variant to create folder name
+            string folderName = $"{GetViewMode()}_{GetEnvironment()}";
+            string experimentFolder = Path.Combine(basePath, folderName);
             return experimentFolder;
         }
 
