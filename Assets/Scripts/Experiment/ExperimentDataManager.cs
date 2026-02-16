@@ -187,9 +187,18 @@ namespace Experiment
 
             Debug.Log("[ExperimentDataManager] Submitting trial data...");
 
-            // Create segment from last waypoint → End point BEFORE setting _trialActive to false
-            // (OnSegmentCreated checks _trialActive)
-            CreateEndSegment();
+            // Build full path: either backfill all segments from the completed route, or at least add last segment to End
+            if (!RebuildSegmentsFromCompletedRoute())
+            {
+                CreateEndSegment();
+            }
+
+            // If the user started the drone this trial but submitted before it finished, still count as success
+            if (_droneFlightStartTime >= 0 && !_droneFlightSuccess)
+            {
+                _droneFlightSuccess = true;
+                Debug.Log("[ExperimentDataManager] Drone was started this trial; marking droneFlight.success = true for save.");
+            }
             
             _trialActive = false;
             LogEvent("TrialSubmitted");
@@ -237,6 +246,77 @@ namespace Experiment
                 lastWaypoint.position,
                 endPoint.Position
             );
+        }
+
+        /// <summary>
+        /// Rebuild _segments from the completed route so the full path (Start → waypoints → End) is saved.
+        /// Path mode may not have fired OnSegmentCreated for every link; this ensures we have all segments.
+        /// Returns true if segments were rebuilt (caller can skip CreateEndSegment).
+        /// </summary>
+        private bool RebuildSegmentsFromCompletedRoute()
+        {
+            if (_flightPathManager == null || _pointPlacementManager == null) return false;
+            var route = _flightPathManager.GetActiveRoute();
+            if (route == null || route.PointIds == null || route.PointIds.Count < 2) return false;
+
+            var ids = route.PointIds;
+            var fromPos = GetWorldPositionForPointId(ids[0]);
+            if (!fromPos.HasValue) return false;
+
+            _segments.Clear();
+            float timestamp = Time.time - _trialStartTime;
+            for (int i = 1; i < ids.Count; i++)
+            {
+                var toPos = GetWorldPositionForPointId(ids[i]);
+                if (!toPos.HasValue) return false;
+                float length3D = Vector3.Distance(fromPos.Value, toPos.Value);
+                float lengthHorizontal = Vector3.Distance(
+                    new Vector3(fromPos.Value.x, 0, fromPos.Value.z),
+                    new Vector3(toPos.Value.x, 0, toPos.Value.z)
+                );
+                float verticalChange = Mathf.Abs(toPos.Value.y - fromPos.Value.y);
+                float angularChange = 0f;
+                if (_segments.Count > 0)
+                {
+                    var prev = _segments[_segments.Count - 1];
+                    Vector3 prevDir = (prev.toPos - prev.fromPos).normalized;
+                    Vector3 curDir = (toPos.Value - fromPos.Value).normalized;
+                    angularChange = Vector3.Angle(prevDir, curDir);
+                }
+                _segments.Add(new SegmentData
+                {
+                    fromId = ids[i - 1],
+                    toId = ids[i],
+                    fromPos = fromPos.Value,
+                    toPos = toPos.Value,
+                    length3D = length3D,
+                    lengthHorizontal = lengthHorizontal,
+                    verticalChange = verticalChange,
+                    angularChangeDeg = angularChange,
+                    wasBlocked = false,
+                    timestamp = timestamp
+                });
+                fromPos = toPos;
+            }
+            Debug.Log($"[ExperimentDataManager] Rebuilt {_segments.Count} segments from completed route (full path will be in dronePlannedMovement).");
+            return true;
+        }
+
+        private System.Nullable<Vector3> GetWorldPositionForPointId(int pointId)
+        {
+            if (_flightPathManager == null || _pointPlacementManager == null) return null;
+            if (pointId == -1)
+            {
+                var start = _flightPathManager.GetStartPoint();
+                return start != null ? start.Position : (System.Nullable<Vector3>)null;
+            }
+            if (pointId == -2)
+            {
+                var end = _flightPathManager.GetEndPoint();
+                return end != null ? end.Position : (System.Nullable<Vector3>)null;
+            }
+            var handle = _pointPlacementManager.GetPoint(pointId);
+            return handle != null ? handle.transform.position : (System.Nullable<Vector3>)null;
         }
 
         #endregion
@@ -480,6 +560,43 @@ namespace Experiment
             return Mathf.Sqrt(sumOfSquares / values.Count);
         }
 
+        /// <summary>
+        /// Builds sampled path along the planned drone path (start → waypoints → end)
+        /// in the same style as participant movement: samples with time and position.
+        /// Time is cumulative distance along the path (meters).
+        /// Uses all active (non-blocked) segments in _segments; the segment to the End point
+        /// is added in CreateEndSegment() when the user submits the trial, so the full path
+        /// is only present after Submit. Sampled every 0.1m along each segment.
+        /// </summary>
+        private DronePlannedMovement BuildDronePlannedMovement()
+        {
+            const float sampleStepMeters = 0.1f;
+            var samples = new List<MovementSample>();
+            float totalDistance = 0f;
+            var activeSegments = _segments.Where(s => !s.wasBlocked).ToList();
+
+            foreach (var seg in activeSegments)
+            {
+                float segLen = seg.length3D;
+                if (segLen <= 0f) continue;
+
+                int numSteps = Mathf.Max(1, Mathf.RoundToInt(segLen / sampleStepMeters));
+                for (int i = 0; i <= numSteps; i++)
+                {
+                    float t = (numSteps > 0) ? (i / (float)numSteps) : 1f;
+                    Vector3 pos = Vector3.Lerp(seg.fromPos, seg.toPos, t);
+                    samples.Add(new MovementSample { time = totalDistance + t * segLen, position = pos });
+                }
+                totalDistance += segLen;
+            }
+
+            return new DronePlannedMovement
+            {
+                totalDistanceMoved = totalDistance,
+                samples = samples
+            };
+        }
+
         #endregion
 
         #region Data Saving
@@ -538,7 +655,8 @@ namespace Experiment
                 participantMovement = new ParticipantMovement
                 {
                     totalDistanceMoved = _totalDistanceMoved,
-                    samples = _movementSamples
+                    startPosition = _movementSamples.Count > 0 ? _movementSamples[0].position : Vector3.zero,
+                    endPosition = _movementSamples.Count > 0 ? _movementSamples[_movementSamples.Count - 1].position : Vector3.zero
                 },
 
                 droneFlight = new DroneFlightData
@@ -546,6 +664,8 @@ namespace Experiment
                     durationSeconds = _droneFlightDuration,
                     success = _droneFlightSuccess
                 },
+
+                dronePlannedMovement = BuildDronePlannedMovement(),
 
                 detailedWaypoints = _waypoints,
                 detailedSegments = _segments,
@@ -571,7 +691,7 @@ namespace Experiment
             // Determine save path with timestamp to avoid overwriting
             string folderPath = GetSaveFolderPath();
             string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            string fileName = $"{participantID}_{taskVariant}_{timestamp}.json";
+            string fileName = $"{participantID}_System2_Planned path_{timestamp}.json";
             string fullPath = Path.Combine(folderPath, fileName);
 
             // Ensure directory exists
@@ -755,6 +875,7 @@ namespace Experiment
         public ErrorMetrics errorMetrics;
         public ParticipantMovement participantMovement;
         public DroneFlightData droneFlight;
+        public DronePlannedMovement dronePlannedMovement;
         public List<WaypointData> detailedWaypoints;
         public List<SegmentData> detailedSegments;
         public List<EventLogEntry> eventLog;
@@ -818,6 +939,14 @@ namespace Experiment
 
     [Serializable]
     public class ParticipantMovement
+    {
+        public float totalDistanceMoved;
+        public Vector3 startPosition;
+        public Vector3 endPosition;
+    }
+
+    [Serializable]
+    public class DronePlannedMovement
     {
         public float totalDistanceMoved;
         public List<MovementSample> samples;
