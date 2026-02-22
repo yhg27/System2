@@ -40,6 +40,8 @@ namespace Experiment
         [SerializeField] private FlightPathManager _flightPathManager;
         [SerializeField] private PointPlacementManager _pointPlacementManager;
         [SerializeField] private DronePathFollower _dronePathFollower;
+        [Tooltip("Optional. When set, path coordinates are saved in this transform's local space (e.g. 6.02.2026 model root). Leave empty to auto-find '6.02.2026' in hierarchy.")]
+        [SerializeField] private Transform _pathwayOrigin;
 
         [Header("Tracking Settings")]
         [SerializeField] private float _movementSampleRate = 0.1f; // 10Hz
@@ -89,6 +91,15 @@ namespace Experiment
             if (_flightPathManager == null) _flightPathManager = FindFirstObjectByType<FlightPathManager>();
             if (_pointPlacementManager == null) _pointPlacementManager = FindFirstObjectByType<PointPlacementManager>();
             if (_dronePathFollower == null) _dronePathFollower = FindFirstObjectByType<DronePathFollower>();
+            if (_pathwayOrigin == null)
+            {
+                GameObject modelRoot = GameObject.Find("System 2 Model") ?? GameObject.Find("6.02.2026");
+                if (modelRoot != null)
+                {
+                    _pathwayOrigin = modelRoot.transform;
+                    Debug.Log($"[ExperimentDataManager] Pathway origin set to model '{modelRoot.name}' at world position {_pathwayOrigin.position}");
+                }
+            }
 
             // Initialize point type counter
             _pointTypeCount[PointType.FlyThrough] = 0;
@@ -561,40 +572,101 @@ namespace Experiment
         }
 
         /// <summary>
-        /// Builds sampled path along the planned drone path (start → waypoints → end)
-        /// in the same style as participant movement: samples with time and position.
-        /// Time is cumulative distance along the path (meters).
-        /// Uses all active (non-blocked) segments in _segments; the segment to the End point
-        /// is added in CreateEndSegment() when the user submits the trial, so the full path
-        /// is only present after Submit. Sampled every 0.1m along each segment.
+        /// Builds sampled path along the planned drone path in the same order as the cyan path:
+        /// the connection order (route order) — Start, then each waypoint in the order it was connected, then End.
+        /// Sampled every 0.1m; time = cumulative distance (meters). Matches the path formed by segment connections.
         /// </summary>
         private DronePlannedMovement BuildDronePlannedMovement()
         {
             const float sampleStepMeters = 0.1f;
             var samples = new List<MovementSample>();
-            float totalDistance = 0f;
             var activeSegments = _segments.Where(s => !s.wasBlocked).ToList();
 
-            foreach (var seg in activeSegments)
+            // Prefer route order (segment connection order) so samples match the cyan path exactly
+            if (activeSegments.Count > 0)
             {
-                float segLen = seg.length3D;
-                if (segLen <= 0f) continue;
-
-                int numSteps = Mathf.Max(1, Mathf.RoundToInt(segLen / sampleStepMeters));
-                for (int i = 0; i <= numSteps; i++)
+                float totalDist = 0f;
+                foreach (var seg in activeSegments)
                 {
-                    float t = (numSteps > 0) ? (i / (float)numSteps) : 1f;
-                    Vector3 pos = Vector3.Lerp(seg.fromPos, seg.toPos, t);
-                    samples.Add(new MovementSample { time = totalDistance + t * segLen, position = pos });
+                    float segLen = seg.length3D;
+                    if (segLen <= 0f) continue;
+                    int numSteps = Mathf.Max(1, Mathf.RoundToInt(segLen / sampleStepMeters));
+                    for (int i = 0; i <= numSteps; i++)
+                    {
+                        float t = (numSteps > 0) ? (i / (float)numSteps) : 1f;
+                        Vector3 pos = Vector3.Lerp(seg.fromPos, seg.toPos, t);
+                        samples.Add(new MovementSample { time = totalDist + t * segLen, position = pos });
+                    }
+                    totalDist += segLen;
                 }
-                totalDistance += segLen;
+                if (samples.Count > 0 && activeSegments.Count > 0)
+                {
+                    var lastSeg = activeSegments[activeSegments.Count - 1];
+                    samples[samples.Count - 1] = new MovementSample { time = totalDist, position = lastSeg.toPos };
+                }
+                return new DronePlannedMovement { totalDistanceMoved = totalDist, samples = samples };
             }
 
-            return new DronePlannedMovement
+            // Fallback: build from route PointIds (connection order) if we have a route but no segments
+            var route = _flightPathManager != null ? _flightPathManager.GetActiveRoute() : null;
+            if (route != null && route.PointIds != null && route.PointIds.Count >= 2)
             {
-                totalDistanceMoved = totalDistance,
-                samples = samples
-            };
+                var ids = route.PointIds;
+                var polyline = new List<Vector3>();
+                foreach (int id in ids)
+                {
+                    var pos = GetWorldPositionForPointId(id);
+                    if (pos.HasValue) polyline.Add(pos.Value);
+                }
+                if (polyline.Count >= 2)
+                {
+                    float totalDist = 0f;
+                    for (int i = 0; i < polyline.Count - 1; i++)
+                    {
+                        Vector3 from = polyline[i], to = polyline[i + 1];
+                        float segLen = Vector3.Distance(from, to);
+                        if (segLen <= 0f) continue;
+                        int numSteps = Mathf.Max(1, Mathf.RoundToInt(segLen / sampleStepMeters));
+                        for (int j = 0; j <= numSteps; j++)
+                        {
+                            float t = (numSteps > 0) ? (j / (float)numSteps) : 1f;
+                            samples.Add(new MovementSample { time = totalDist + t * segLen, position = Vector3.Lerp(from, to, t) });
+                        }
+                        totalDist += segLen;
+                    }
+                    if (samples.Count > 0)
+                        samples[samples.Count - 1] = new MovementSample { time = totalDist, position = polyline[polyline.Count - 1] };
+                    return new DronePlannedMovement { totalDistanceMoved = totalDist, samples = samples };
+                }
+            }
+
+            // Last fallback: Start + waypoints by id + End (legacy)
+            Vector3? startPos = _flightPathManager != null && _flightPathManager.GetStartPoint() != null ? _flightPathManager.GetStartPoint().Position : (Vector3?)null;
+            Vector3? endPos = _flightPathManager != null && _flightPathManager.GetEndPoint() != null ? _flightPathManager.GetEndPoint().Position : (Vector3?)null;
+            var orderedById = _waypoints.Where(w => !w.wasDeleted).OrderBy(w => w.id).ToList();
+            if (!startPos.HasValue || !endPos.HasValue || orderedById.Count == 0)
+                return new DronePlannedMovement { totalDistanceMoved = 0f, samples = samples };
+
+            var line = new List<Vector3> { startPos.Value };
+            foreach (var w in orderedById) line.Add(w.position);
+            line.Add(endPos.Value);
+            float d = 0f;
+            for (int i = 0; i < line.Count - 1; i++)
+            {
+                Vector3 from = line[i], to = line[i + 1];
+                float segLen = Vector3.Distance(from, to);
+                if (segLen <= 0f) continue;
+                int n = Mathf.Max(1, Mathf.RoundToInt(segLen / sampleStepMeters));
+                for (int j = 0; j <= n; j++)
+                {
+                    float t = (n > 0) ? (j / (float)n) : 1f;
+                    samples.Add(new MovementSample { time = d + t * segLen, position = Vector3.Lerp(from, to, t) });
+                }
+                d += segLen;
+            }
+            if (samples.Count > 0)
+                samples[samples.Count - 1] = new MovementSample { time = d, position = endPos.Value };
+            return new DronePlannedMovement { totalDistanceMoved = d, samples = samples };
         }
 
         #endregion
@@ -672,6 +744,11 @@ namespace Experiment
                 eventLog = _eventLog
             };
 
+            if (_pathwayOrigin != null)
+            {
+                trialData = ConvertTrialDataToModelLocalSpace(CloneTrialData(trialData), _pathwayOrigin);
+            }
+
             // Validate JSON serialization
             if (trialData == null)
             {
@@ -747,6 +824,105 @@ namespace Experiment
             }
             
             return fullPath;
+        }
+
+        /// <summary>Deep clone trial data so we can convert positions without mutating internal state.</summary>
+        private TrialData CloneTrialData(TrialData src)
+        {
+            var m = src.metadata;
+            var meta = new TrialMetadata
+            {
+                participantId = m?.participantId,
+                taskVariant = m?.taskVariant,
+                viewMode = m?.viewMode,
+                environment = m?.environment,
+                unityVersion = m?.unityVersion,
+                timestampStart = m?.timestampStart,
+                timestampEnd = m?.timestampEnd,
+                durationSeconds = m?.durationSeconds ?? 0f
+            };
+            var pm = src.pathMetrics;
+            PathMetrics pathMetrics = null;
+            if (pm != null)
+                pathMetrics = new PathMetrics
+                {
+                    startPosition = pm.startPosition,
+                    endPosition = pm.endPosition,
+                    totalLength3D = pm.totalLength3D,
+                    totalLengthHorizontal2D = pm.totalLengthHorizontal2D,
+                    totalVerticalChange = pm.totalVerticalChange,
+                    segmentCount = pm.segmentCount,
+                    avgSegmentLength = pm.avgSegmentLength,
+                    stdSegmentLength = pm.stdSegmentLength,
+                    avgAngularChangeDeg = pm.avgAngularChangeDeg,
+                    stdAngularChangeDeg = pm.stdAngularChangeDeg,
+                    maxAngularChangeDeg = pm.maxAngularChangeDeg
+                };
+            var waypoints = src.detailedWaypoints == null ? new List<WaypointData>() : new List<WaypointData>(src.detailedWaypoints.Select(w => new WaypointData { id = w.id, position = w.position, type = w.type, yaw = w.yaw, timestamp = w.timestamp, wasDeleted = w.wasDeleted }));
+            var segments = src.detailedSegments == null ? new List<SegmentData>() : new List<SegmentData>(src.detailedSegments.Select(s => new SegmentData { fromId = s.fromId, toId = s.toId, fromPos = s.fromPos, toPos = s.toPos, length3D = s.length3D, lengthHorizontal = s.lengthHorizontal, verticalChange = s.verticalChange, angularChangeDeg = s.angularChangeDeg, wasBlocked = s.wasBlocked, timestamp = s.timestamp }));
+            DronePlannedMovement dpm = null;
+            if (src.dronePlannedMovement != null && src.dronePlannedMovement.samples != null)
+                dpm = new DronePlannedMovement { totalDistanceMoved = src.dronePlannedMovement.totalDistanceMoved, samples = new List<MovementSample>(src.dronePlannedMovement.samples.Select(s => new MovementSample { time = s.time, position = s.position })) };
+            var part = src.participantMovement;
+            ParticipantMovement partMov = null;
+            if (part != null)
+                partMov = new ParticipantMovement { totalDistanceMoved = part.totalDistanceMoved, startPosition = part.startPosition, endPosition = part.endPosition };
+            var events = src.eventLog == null ? new List<EventLogEntry>() : new List<EventLogEntry>(src.eventLog.Select(e => new EventLogEntry { time = e.time, eventName = e.eventName, details = e.details }));
+            return new TrialData
+            {
+                metadata = meta,
+                waypointMetrics = src.waypointMetrics,
+                pathMetrics = pathMetrics,
+                errorMetrics = src.errorMetrics,
+                participantMovement = partMov,
+                droneFlight = src.droneFlight,
+                dronePlannedMovement = dpm,
+                detailedWaypoints = waypoints,
+                detailedSegments = segments,
+                eventLog = events
+            };
+        }
+
+        /// <summary>
+        /// Converts all position data in trial data from world space to the given transform's local space.
+        /// Sets metadata.coordinateSpace and metadata.modelOriginName so loaders can convert back.
+        /// </summary>
+        private TrialData ConvertTrialDataToModelLocalSpace(TrialData data, Transform origin)
+        {
+            if (data.metadata == null) data.metadata = new TrialMetadata();
+            data.metadata.coordinateSpace = "modelLocal";
+            data.metadata.modelOriginName = origin.gameObject.name;
+
+            if (data.pathMetrics != null)
+            {
+                data.pathMetrics.startPosition = origin.InverseTransformPoint(data.pathMetrics.startPosition);
+                data.pathMetrics.endPosition = origin.InverseTransformPoint(data.pathMetrics.endPosition);
+            }
+            if (data.detailedWaypoints != null)
+            {
+                foreach (var w in data.detailedWaypoints)
+                    w.position = origin.InverseTransformPoint(w.position);
+            }
+            if (data.detailedSegments != null)
+            {
+                foreach (var s in data.detailedSegments)
+                {
+                    s.fromPos = origin.InverseTransformPoint(s.fromPos);
+                    s.toPos = origin.InverseTransformPoint(s.toPos);
+                }
+            }
+            if (data.dronePlannedMovement?.samples != null)
+            {
+                foreach (var sample in data.dronePlannedMovement.samples)
+                    sample.position = origin.InverseTransformPoint(sample.position);
+            }
+            if (data.participantMovement != null)
+            {
+                data.participantMovement.startPosition = origin.InverseTransformPoint(data.participantMovement.startPosition);
+                data.participantMovement.endPosition = origin.InverseTransformPoint(data.participantMovement.endPosition);
+            }
+            Debug.Log($"[ExperimentDataManager] Saved path coordinates in model local space (origin: {origin.gameObject.name})");
+            return data;
         }
 
         /// <summary>
@@ -892,6 +1068,10 @@ namespace Experiment
         public string timestampStart;
         public string timestampEnd;
         public float durationSeconds;
+        /// <summary>If "modelLocal", path coordinates are relative to modelOriginName (e.g. 6.02.2026). Otherwise "world".</summary>
+        public string coordinateSpace;
+        /// <summary>Name of the GameObject used as pathway origin when coordinateSpace is modelLocal (e.g. "6.02.2026").</summary>
+        public string modelOriginName;
     }
 
     [Serializable]

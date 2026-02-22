@@ -135,7 +135,7 @@ namespace Experiment
         {
             Debug.Log("[AutoSetup] Finding WristUICanvas...");
 
-            // Try to find existing WristUICanvas
+            // 1) Prefer canvas named exactly "WristUICanvas"
             GameObject wristObj = GameObject.Find("WristUICanvas");
             if (wristObj != null)
             {
@@ -147,16 +147,22 @@ namespace Experiment
                 }
             }
 
-            // Try to find any Canvas in scene
-            Canvas anyCanvas = FindFirstObjectByType<Canvas>();
-            if (anyCanvas != null)
+            // 2) Find a Canvas that actually contains the wrist menu (StartButton/SubmitButton as descendant)
+            Canvas[] allCanvases = FindObjectsByType<Canvas>(FindObjectsSortMode.None);
+            foreach (Canvas c in allCanvases)
             {
-                Debug.Log("[AutoSetup] ✓ Found existing Canvas, using it");
-                return anyCanvas;
+                if (c == null || !c.gameObject.activeInHierarchy) continue;
+                Transform startOrSubmit = FindInChildren(c.transform, "StartButton");
+                if (startOrSubmit == null) startOrSubmit = FindInChildren(c.transform, "SubmitButton");
+                if (startOrSubmit != null)
+                {
+                    Debug.Log("[AutoSetup] ✓ Found wrist menu canvas by Start/Submit button: " + c.gameObject.name);
+                    return c;
+                }
             }
 
-            // Create new Canvas (shouldn't happen, but just in case)
-            Debug.LogWarning("[AutoSetup] No Canvas found! Creating new one...");
+            // 3) Only then create a new canvas (user should normally have WristUICanvas in scene)
+            Debug.LogWarning("[AutoSetup] No WristUICanvas or canvas with Start/Submit found! Creating new WristUICanvas. Add your Start/Submit/Record buttons to it.");
             GameObject canvasObj = new GameObject("WristUICanvas");
             Canvas newCanvas = canvasObj.AddComponent<Canvas>();
             newCanvas.renderMode = RenderMode.WorldSpace;
@@ -166,24 +172,38 @@ namespace Experiment
             return newCanvas;
         }
 
+        /// <summary>Recursive find by name so we find StartButton/SubmitButton even when nested under a Panel.</summary>
+        private static Transform FindInChildren(Transform root, string name)
+        {
+            if (root == null || string.IsNullOrEmpty(name)) return null;
+            if (root.name == name) return root;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                Transform found = FindInChildren(root.GetChild(i), name);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
         /// <summary>
         /// Find the parent that already contains StartButton/SubmitButton so we add our button alongside them.
+        /// Searches recursively so buttons can be nested (e.g. under a Panel).
         /// </summary>
         private Transform FindWristButtonParent(Transform canvasTransform)
         {
-            Transform startBtn = canvasTransform.Find("StartButton");
+            Transform startBtn = FindInChildren(canvasTransform, "StartButton");
             if (startBtn != null)
             {
                 Debug.Log("[AutoSetup] Found StartButton, adding Load Flight Data button to same parent.");
                 return startBtn.parent;
             }
-            Transform submitBtn = canvasTransform.Find("SubmitButton");
+            Transform submitBtn = FindInChildren(canvasTransform, "SubmitButton");
             if (submitBtn != null)
             {
                 Debug.Log("[AutoSetup] Found SubmitButton, adding Load Flight Data button to same parent.");
                 return submitBtn.parent;
             }
-            Transform menuTag = canvasTransform.Find("DroneControlMenuTag");
+            Transform menuTag = FindInChildren(canvasTransform, "DroneControlMenuTag");
             if (menuTag != null)
             {
                 Debug.Log("[AutoSetup] Found DroneControlMenuTag, adding Load Flight Data button to same parent.");
@@ -268,8 +288,8 @@ namespace Experiment
             }
             if (searchRoot == null) return;
 
-            Transform loadBtn = searchRoot.Find("LoadFlightDataButton");
-            Transform recordBtn = searchRoot.Find("RecordButton");
+            Transform loadBtn = FindInChildren(searchRoot, "LoadFlightDataButton");
+            Transform recordBtn = FindInChildren(searchRoot, "RecordButton");
             if (loadBtn == null || recordBtn == null)
             {
                 Debug.LogWarning("[AutoSetup] Reposition: LoadFlightDataButton or RecordButton not found under search root.");
@@ -448,8 +468,8 @@ namespace Experiment
 
         private float GetWristMenuHeight(Transform canvasTransform)
         {
-            Transform record = canvasTransform.Find("RecordButton");
-            if (record == null) record = canvasTransform.Find("StartButton");
+            Transform record = FindInChildren(canvasTransform, "RecordButton");
+            if (record == null) record = FindInChildren(canvasTransform, "StartButton");
             if (record != null && record.parent != null)
             {
                 RectTransform parentRect = record.parent as RectTransform;

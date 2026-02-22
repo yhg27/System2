@@ -26,8 +26,10 @@ namespace Experiment
         [SerializeField] private Material _deviationLineMaterial;
         [SerializeField] private Color _plannedPathColor = new Color(0f, 0.7f, 0.7f); // Cyan (matches PathRenderer)
         [SerializeField] private Color _actualPathColor = new Color(0.5f, 0.05f, 0.12f, 1f); // Dark red/burgundy for actual flight
-        [Tooltip("Line width for both planned (cyan) and actual (red) path. Matches PathRenderer default when 0.01.")]
+        [Tooltip("Line width for planned (cyan) path.")]
         [SerializeField] private float _pathLineWidth = 0.01f;
+        [Tooltip("Line width for actual (pink/red) path. Leave 0 to match planned (cyan) width exactly. If pink looks much thicker than cyan, set a smaller value (e.g. same as Path Line Width).")]
+        [SerializeField] private float _actualPathLineWidth = 0f;
         [SerializeField] private float _deviationLineWidth = 0.02f;
 
         [Header("Waypoint Visualization")]
@@ -52,14 +54,20 @@ namespace Experiment
         [Header("Coordinate system")]
         [Tooltip("When ON, the visualization origin (0,0,0) is placed at the path start point. All path geometry is drawn relative to start.")]
         [SerializeField] private bool _originAtStartPoint = true;
+        [Tooltip("Optional. Origin of the environment model (e.g. 6.02.2026 root). When set, planned paths saved as 'modelLocal' are converted from this transform's local space to world. Leave empty to auto-find '6.02.2026'.")]
+        [SerializeField] private Transform _pathwayOrigin;
+        [Tooltip("If ON, loaded actual flight (red) path is treated as model-local and converted using Pathway Origin.")]
+        [SerializeField] private bool _assumeActualPathIsModelLocal = false;
 
         [Header("Actual Path Offset (if JSON coords don't match scene)")]
         [Tooltip("Added to actual path points. Tweak so the red path appears where you want in the scene.")]
-        [SerializeField] private Vector3 _actualPathOffset = new Vector3(-12f, 0f, -1f);
+        [SerializeField] private Vector3 _actualPathOffset = Vector3.zero;
 
         // Data structures
         private PlannedPathData _plannedPath;
         private ActualFlightData _actualFlight;
+        /// <summary>True when red path was built from pathMetrics+detailedWaypoints (already converted if modelLocal).</summary>
+        private bool _actualPathBuiltFromPathMetricsAndWaypoints;
 
         /// <summary>
         /// Result of the last LoadActualFlight attempt. Check after calling LoadActualFlight.
@@ -165,11 +173,79 @@ namespace Experiment
             public List<SamplePoint> samples;
         }
 
+        /// <summary>Array version for root "samples"; JsonUtility fills arrays more reliably than List.</summary>
+        [Serializable]
+        private class SamplesFormatWrapperArray
+        {
+            public SamplePoint[] samples;
+        }
+
         [Serializable]
         public class SamplePoint
         {
             public float time;
             public Vector3 position;
+        }
+
+        /// <summary>Used to parse trial JSON dronePlannedMovement.samples. JsonUtility often does not populate List&lt;T&gt; in nested objects; arrays work.</summary>
+        [Serializable]
+        private class MovementSampleForLoad
+        {
+            public float time;
+            public Vector3 position;
+        }
+
+        [Serializable]
+        private class DronePlannedMovementForLoad
+        {
+            public float totalDistanceMoved;
+            public MovementSampleForLoad[] samples;
+        }
+
+        [Serializable]
+        private class TrialDataForLoad
+        {
+            public DronePlannedMovementForLoad dronePlannedMovement;
+        }
+
+        /// <summary>Parse dronePlannedMovement.samples from JSON string without array size limits (JsonUtility truncates on Quest).</summary>
+        private static List<TrajectoryPoint> ParseSamplesArrayManually(string json)
+        {
+            var trajectory = new List<TrajectoryPoint>();
+            int dmIdx = json.IndexOf("\"dronePlannedMovement\"", StringComparison.Ordinal);
+            if (dmIdx < 0) return trajectory;
+            int idx = json.IndexOf("\"samples\":[", dmIdx, StringComparison.Ordinal);
+            if (idx < 0) return trajectory;
+            idx += "\"samples\":[".Length;
+            int depth = 1; // already inside the samples array
+            int start = -1;
+            for (int i = idx; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (c == '{')
+                {
+                    if (depth == 1) start = i;
+                    depth++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 1 && start >= 0)
+                    {
+                        string block = json.Substring(start, i - start + 1);
+                        try
+                        {
+                            var s = JsonUtility.FromJson<MovementSampleForLoad>(block);
+                            trajectory.Add(new TrajectoryPoint { time = s.time, position = s.position, velocity = Vector3.zero });
+                        }
+                        catch { /* skip malformed */ }
+                        start = -1;
+                    }
+                }
+                else if (c == ']' && depth == 1)
+                    break;
+            }
+            return trajectory;
         }
 
         #endregion
@@ -178,6 +254,15 @@ namespace Experiment
         {
             CreateVisualizationParent();
             CreateDefaultMaterials();
+            if (_pathwayOrigin == null)
+            {
+                GameObject modelRoot = GameObject.Find("System 2 Model") ?? GameObject.Find("6.02.2026");
+                if (modelRoot != null)
+                {
+                    _pathwayOrigin = modelRoot.transform;
+                    Debug.Log($"[FlightDataVisualizer] Pathway origin set to model '{modelRoot.name}' at world position {_pathwayOrigin.position}");
+                }
+            }
         }
 
         private void Start()
@@ -220,9 +305,39 @@ namespace Experiment
                 _plannedPath = new PlannedPathData
                 {
                     pathMetrics = trialData.pathMetrics,
-                    detailedWaypoints = trialData.detailedWaypoints,
-                    detailedSegments = trialData.detailedSegments
+                    detailedWaypoints = trialData.detailedWaypoints ?? new List<WaypointData>(),
+                    detailedSegments = trialData.detailedSegments ?? new List<SegmentData>()
                 };
+
+                // Unity JsonUtility often leaves nested List<> empty; build waypoints from dronePlannedMovement.samples if needed
+                if (_plannedPath.detailedWaypoints.Count == 0 && trialData.pathMetrics != null && trialData.pathMetrics.segmentCount > 1)
+                {
+                    var trialForLoad = JsonUtility.FromJson<TrialDataForLoad>(json);
+                    if (trialForLoad?.dronePlannedMovement?.samples != null && trialForLoad.dronePlannedMovement.samples.Length > 2)
+                    {
+                        var samples = trialForLoad.dronePlannedMovement.samples;
+                        int segCount = Mathf.Max(1, trialData.pathMetrics.segmentCount);
+                        for (int i = 1; i <= segCount; i++)
+                        {
+                            int idx = (int)((samples.Length - 1) * (float)i / (segCount + 1));
+                            if (idx >= 0 && idx < samples.Length)
+                                _plannedPath.detailedWaypoints.Add(new WaypointData { id = i, position = samples[idx].position, wasDeleted = false });
+                        }
+                        Debug.Log($"[FlightDataVisualizer] Planned path: waypoints rebuilt from dronePlannedMovement.samples ({_plannedPath.detailedWaypoints.Count} points, JsonUtility had left lists empty).");
+                    }
+                }
+
+                if (trialData.metadata != null && trialData.metadata.coordinateSpace == "modelLocal")
+                {
+                    Transform origin = ResolvePathwayOrigin(trialData.metadata.modelOriginName);
+                    if (origin != null)
+                    {
+                        ConvertPlannedPathFromModelLocalToWorld(_plannedPath, origin);
+                        Debug.Log($"[FlightDataVisualizer] Converted planned path from model local space (origin: {origin.gameObject.name}) to world.");
+                    }
+                    else
+                        Debug.LogWarning($"[FlightDataVisualizer] Planned path is modelLocal but pathway origin not found (name: {trialData.metadata.modelOriginName}). Path may be in wrong place.");
+                }
 
                 Debug.Log($"[FlightDataVisualizer] Loaded planned path: {_plannedPath.detailedWaypoints.Count} waypoints, {_plannedPath.detailedSegments.Count} segments");
                 
@@ -230,6 +345,7 @@ namespace Experiment
                 {
                     RenderPlannedPath();
                 }
+                DebugLogLoadedPathStats();
             }
             catch (Exception e)
             {
@@ -288,8 +404,12 @@ namespace Experiment
                 int jsonLen = json?.Length ?? 0;
                 Debug.Log($"{tag} Read {jsonLen} chars. First 100 chars: {(json != null && json.Length > 0 ? json.Substring(0, Math.Min(100, json.Length)) : "(empty)")}");
 
+                // Trim BOM so simple-format files (root array) are detected even when saved with UTF-8 BOM
+                if (json != null && json.Length >= 3 && (byte)json[0] == 0xEF && (byte)json[1] == 0xBB && (byte)json[2] == 0xBF)
+                    json = json.Substring(3);
                 bool isSimpleFormat = json != null && json.TrimStart().StartsWith("[");
                 Debug.Log($"{tag} Format: {(isSimpleFormat ? "simple (array)" : "complex (object)")}");
+                _actualPathBuiltFromPathMetricsAndWaypoints = false;
 
                 if (isSimpleFormat)
                 {
@@ -304,73 +424,217 @@ namespace Experiment
                 }
                 else
                 {
+                    // Trial JSON: build red line from detailedSegments (connection order), or pathMetrics + detailedWaypoints.
+                    // Unity JsonUtility often leaves nested List<> (detailedWaypoints, detailedSegments) empty; then use dronePlannedMovement.samples.
                     try
                     {
-                        _actualFlight = JsonUtility.FromJson<ActualFlightData>(json);
+                        var trialData = JsonUtility.FromJson<TrialData>(json);
+                        if (trialData != null)
+                        {
+                            var trajectoryFromPlanned = BuildTrajectoryFromPlannedData(trialData.pathMetrics, trialData.detailedWaypoints, trialData.detailedSegments);
+                            // If we only got start+end (2 points) but the file has waypoints/segments, JsonUtility likely didn't fill the lists - use samples fallback
+                            bool onlyStartEnd = trajectoryFromPlanned != null && trajectoryFromPlanned.Count == 2
+                                && trialData.pathMetrics != null && (trialData.pathMetrics.segmentCount > 1
+                                    || (trialData.waypointMetrics != null && trialData.waypointMetrics.finalCount > 0));
+                            if (onlyStartEnd)
+                                trajectoryFromPlanned = null;
+                            if (trajectoryFromPlanned != null && trajectoryFromPlanned.Count >= 2)
+                            {
+                                if (trialData.metadata != null && trialData.metadata.coordinateSpace == "modelLocal")
+                                {
+                                    Transform origin = ResolvePathwayOrigin(trialData.metadata.modelOriginName);
+                                    if (origin != null)
+                                    {
+                                        for (int i = 0; i < trajectoryFromPlanned.Count; i++)
+                                        {
+                                            var pt = trajectoryFromPlanned[i];
+                                            pt.position = origin.TransformPoint(pt.position);
+                                            trajectoryFromPlanned[i] = pt;
+                                        }
+                                        Debug.Log($"{tag} Converted red path from model local (origin: {origin.gameObject.name}) to world.");
+                                    }
+                                }
+                                _actualFlight = new ActualFlightData
+                                {
+                                    trajectory = trajectoryFromPlanned,
+                                    waypointReached = new List<WaypointReached>()
+                                };
+                                _actualPathBuiltFromPathMetricsAndWaypoints = true;
+                                Debug.Log($"{tag} Red path built from planned data (detailedSegments or pathMetrics+detailedWaypoints): {_actualFlight.trajectory.Count} points.");
+                            }
+                            else
+                                _actualPathBuiltFromPathMetricsAndWaypoints = false;
+                        }
+                        else
+                            _actualPathBuiltFromPathMetricsAndWaypoints = false;
                     }
-                    catch (Exception ex)
+                    catch (Exception exTrial)
                     {
-                        string msg = $"Complex format parse failed: {ex.Message}";
-                        Debug.LogError($"{tag} NOT WORKING: Load failed. Reason: JSON is not valid complex format (expected object with 'trajectory' array). {ex.Message}\n{ex.StackTrace}");
-                        LogExecution($"ERROR: {msg}");
-                        LastLoadResult = new LoadResult { success = false, message = msg };
-                        return (false, msg);
+                        Debug.LogWarning($"{tag} Trial pathMetrics+detailedWaypoints parse failed: {exTrial.Message}");
+                        _actualPathBuiltFromPathMetricsAndWaypoints = false;
                     }
 
-                    // If trajectory is missing or empty, try "samples" format (e.g. { "totalDistanceMoved": ..., "samples": [{ "time", "position" }, ...] })
-                    if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count == 0)
+                    // Fallback: use dronePlannedMovement.samples. Parse manually to avoid JsonUtility truncating large arrays on Quest.
+                    if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count < 2)
                     {
-                        try
+                        var manualSamples = ParseSamplesArrayManually(json);
+                        if (manualSamples != null && manualSamples.Count >= 2)
                         {
-                            var samplesWrapper = JsonUtility.FromJson<SamplesFormatWrapper>(json);
-                            if (samplesWrapper?.samples != null && samplesWrapper.samples.Count > 0)
+                            _actualFlight = new ActualFlightData
                             {
-                                _actualFlight = _actualFlight ?? new ActualFlightData();
-                                _actualFlight.trajectory = _actualFlight.trajectory ?? new List<TrajectoryPoint>();
-                                _actualFlight.trajectory.Clear();
-                                foreach (var s in samplesWrapper.samples)
-                                    _actualFlight.trajectory.Add(new TrajectoryPoint { time = s.time, position = s.position, velocity = Vector3.zero });
-                                Debug.Log($"{tag} Parsed 'samples' format: {_actualFlight.trajectory.Count} trajectory points");
+                                trajectory = manualSamples,
+                                waypointReached = new List<WaypointReached>()
+                            };
+                            Debug.Log($"{tag} Parsed trial JSON dronePlannedMovement.samples (manual parse): {_actualFlight.trajectory.Count} points (avoids Quest truncation).");
+                        }
+                        else
+                        {
+                            try
+                            {
+                                var trialDataArray = JsonUtility.FromJson<TrialDataForLoad>(json);
+                                if (trialDataArray?.dronePlannedMovement?.samples != null && trialDataArray.dronePlannedMovement.samples.Length > 0)
+                                {
+                                    _actualFlight = new ActualFlightData
+                                    {
+                                        trajectory = new List<TrajectoryPoint>(),
+                                        waypointReached = new List<WaypointReached>()
+                                    };
+                                    foreach (var s in trialDataArray.dronePlannedMovement.samples)
+                                        _actualFlight.trajectory.Add(new TrajectoryPoint { time = s.time, position = s.position, velocity = Vector3.zero });
+                                    Debug.Log($"{tag} Parsed trial JSON dronePlannedMovement (array): {_actualFlight.trajectory.Count} trajectory points");
+                                }
+                            }
+                            catch (Exception exTrial2)
+                            {
+                                Debug.LogWarning($"{tag} Trial/dronePlannedMovement (array) parse failed: {exTrial2.Message}");
                             }
                         }
-                        catch (Exception exSamples)
-                        {
-                            Debug.LogWarning($"{tag} Fallback 'samples' parse failed: {exSamples.Message}");
-                        }
                     }
-
-                    // If still empty, try full trial JSON: use dronePlannedMovement.samples (full path start→waypoints→end, sampled every 0.1m)
-                    if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count == 0)
+                    if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count < 2)
                     {
                         try
                         {
                             var trialData = JsonUtility.FromJson<TrialData>(json);
                             if (trialData?.dronePlannedMovement?.samples != null && trialData.dronePlannedMovement.samples.Count > 0)
                             {
+                                _actualFlight = new ActualFlightData
+                                {
+                                    trajectory = new List<TrajectoryPoint>(),
+                                    waypointReached = new List<WaypointReached>()
+                                };
+                                foreach (var s in trialData.dronePlannedMovement.samples)
+                                    _actualFlight.trajectory.Add(new TrajectoryPoint { time = s.time, position = s.position, velocity = Vector3.zero });
+                                Debug.Log($"{tag} Parsed trial JSON dronePlannedMovement (List): {_actualFlight.trajectory.Count} trajectory points");
+                            }
+                        }
+                        catch (Exception exTrialList)
+                        {
+                            Debug.LogWarning($"{tag} Trial/dronePlannedMovement (List) parse failed: {exTrialList.Message}");
+                        }
+                    }
+
+                    // If no dronePlannedMovement.samples, try root "trajectory" (ActualFlightData)
+                    if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count == 0)
+                    {
+                        try
+                        {
+                            _actualFlight = JsonUtility.FromJson<ActualFlightData>(json);
+                        }
+                        catch (Exception ex)
+                        {
+                            string msg = $"Complex format parse failed: {ex.Message}";
+                            Debug.LogError($"{tag} NOT WORKING: Load failed. Reason: JSON is not valid complex format (expected object with 'trajectory' array). {ex.Message}\n{ex.StackTrace}");
+                            LogExecution($"ERROR: {msg}");
+                            LastLoadResult = new LoadResult { success = false, message = msg };
+                            return (false, msg);
+                        }
+                    }
+
+                    // If trajectory still missing or empty, try root "samples" format (array first; List often not filled by JsonUtility)
+                    if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count == 0)
+                    {
+                        try
+                        {
+                            var samplesArrayWrapper = JsonUtility.FromJson<SamplesFormatWrapperArray>(json);
+                            if (samplesArrayWrapper?.samples != null && samplesArrayWrapper.samples.Length > 0)
+                            {
                                 _actualFlight = _actualFlight ?? new ActualFlightData();
                                 _actualFlight.trajectory = _actualFlight.trajectory ?? new List<TrajectoryPoint>();
                                 _actualFlight.trajectory.Clear();
-                                foreach (var s in trialData.dronePlannedMovement.samples)
+                                foreach (var s in samplesArrayWrapper.samples)
                                     _actualFlight.trajectory.Add(new TrajectoryPoint { time = s.time, position = s.position, velocity = Vector3.zero });
-                                Debug.Log($"{tag} Parsed trial JSON dronePlannedMovement: {_actualFlight.trajectory.Count} trajectory points (full path from start to end)");
+                                Debug.Log($"{tag} Parsed root 'samples' (array): {_actualFlight.trajectory.Count} trajectory points");
                             }
                         }
-                        catch (Exception exTrial)
+                        catch (Exception exSamplesArray)
                         {
-                            Debug.LogWarning($"{tag} Fallback trial/dronePlannedMovement parse failed: {exTrial.Message}");
+                            Debug.LogWarning($"{tag} Root 'samples' (array) parse failed: {exSamplesArray.Message}");
+                        }
+                        if (_actualFlight == null || _actualFlight.trajectory == null || _actualFlight.trajectory.Count == 0)
+                        {
+                            try
+                            {
+                                var samplesWrapper = JsonUtility.FromJson<SamplesFormatWrapper>(json);
+                                if (samplesWrapper?.samples != null && samplesWrapper.samples.Count > 0)
+                                {
+                                    _actualFlight = _actualFlight ?? new ActualFlightData();
+                                    _actualFlight.trajectory = _actualFlight.trajectory ?? new List<TrajectoryPoint>();
+                                    _actualFlight.trajectory.Clear();
+                                    foreach (var s in samplesWrapper.samples)
+                                        _actualFlight.trajectory.Add(new TrajectoryPoint { time = s.time, position = s.position, velocity = Vector3.zero });
+                                    Debug.Log($"{tag} Parsed root 'samples' (List): {_actualFlight.trajectory.Count} trajectory points");
+                                }
+                            }
+                            catch (Exception exSamples)
+                            {
+                                Debug.LogWarning($"{tag} Fallback 'samples' (List) parse failed: {exSamples.Message}");
+                            }
                         }
                     }
 
                     if (_actualFlight == null || _actualFlight.trajectory == null)
                     {
-                        string msg = "Complex format: trajectory is null or empty (and no root 'samples' or trial 'dronePlannedMovement.samples' found)";
-                        Debug.LogError($"{tag} NOT WORKING: Load failed. Reason: JSON has no 'trajectory', root 'samples', or trial 'dronePlannedMovement.samples' array.");
+                        string msg = "Complex format: no trajectory found. Expected trial JSON with 'dronePlannedMovement.samples' or root 'samples'. For a simple path file (array of {x,y,z,t}), save it so the file starts with '[' (root array).";
+                        Debug.LogError($"{tag} NOT WORKING: Load failed. Reason: {msg}");
                         LogExecution($"ERROR: {msg}");
                         LastLoadResult = new LoadResult { success = false, message = msg };
                         return (false, msg);
                     }
                     if (_actualFlight.trajectory.Count > 0)
                         Debug.Log($"{tag} Complex format: {_actualFlight.trajectory.Count} trajectory points");
+                }
+
+                // Ensure red path always reaches end (JsonUtility can truncate large samples array on Quest)
+                if (!_actualPathBuiltFromPathMetricsAndWaypoints && _actualFlight?.trajectory != null && _actualFlight.trajectory.Count >= 2)
+                {
+                    try
+                    {
+                        var trialDataForEnd = JsonUtility.FromJson<TrialData>(json);
+                        if (trialDataForEnd?.pathMetrics != null)
+                        {
+                            Vector3 endPos = trialDataForEnd.pathMetrics.endPosition;
+                            int lastIdx = _actualFlight.trajectory.Count - 1;
+                            Vector3 lastPos = _actualFlight.trajectory[lastIdx].position;
+                            if (Vector3.SqrMagnitude(lastPos - endPos) > 0.0001f)
+                            {
+                                float t = _actualFlight.trajectory[lastIdx].time;
+                                _actualFlight.trajectory[lastIdx] = new TrajectoryPoint { time = t, position = endPos, velocity = Vector3.zero };
+                                Debug.Log($"{tag} Red path: forced last point to pathMetrics.endPosition (samples may be truncated on device).");
+                            }
+                        }
+                    }
+                    catch { /* ignore */ }
+                }
+
+                if (!_actualPathBuiltFromPathMetricsAndWaypoints && _assumeActualPathIsModelLocal && _pathwayOrigin != null && _actualFlight?.trajectory != null)
+                {
+                    for (int i = 0; i < _actualFlight.trajectory.Count; i++)
+                    {
+                        var p = _actualFlight.trajectory[i];
+                        p.position = _pathwayOrigin.TransformPoint(p.position);
+                        _actualFlight.trajectory[i] = p;
+                    }
+                    Debug.Log($"{tag} Converted actual path from model local to world (origin: {_pathwayOrigin.gameObject.name})");
                 }
 
                 int pointCount = _actualFlight?.trajectory?.Count ?? 0;
@@ -420,6 +684,7 @@ namespace Experiment
                 string successMsg = $"Loaded {pointCount} trajectory points";
                 Debug.Log($"{tag} SUCCESS: {successMsg}");
                 Debug.Log($"{tag} DEBUG LoadActualFlight returning success; red path should be visible (pointCount={pointCount}).");
+                DebugLogLoadedPathStats();
                 LogExecution($"SUCCESS: {successMsg}");
                 LastLoadResult = new LoadResult { success = true, message = successMsg };
                 return (true, successMsg);
@@ -557,14 +822,13 @@ namespace Experiment
                 }
                 else if (experimentManager != null)
                 {
-                    // Fallback: try to get from ExperimentDataManager if available
-                    // This would require exposing the path metrics, so we'll build it manually
                     _plannedPath.pathMetrics = new PathMetrics
                     {
                         startPosition = Vector3.zero,
                         endPosition = Vector3.zero
                     };
                 }
+                // If pathMetrics still null (no start point and no experiment manager), it will be set from waypoints below
 
                 // Extract waypoints from route
                 var pointIds = completedRoute.PointIds;
@@ -588,6 +852,28 @@ namespace Experiment
                             wasDeleted = false
                         });
                     }
+                }
+
+                // Ensure pathMetrics exists so the full path (start → waypoints → end) is drawn.
+                // If Start/End objects were missing, use first/last waypoint so the path isn't truncated.
+                var orderedForEnds = (_plannedPath.detailedWaypoints ?? new List<WaypointData>())
+                    .Where(w => !w.wasDeleted).OrderBy(w => w.id).ToList();
+                if (_plannedPath.pathMetrics == null)
+                {
+                    _plannedPath.pathMetrics = new PathMetrics
+                    {
+                        startPosition = startPoint != null ? startPoint.Position : (orderedForEnds.Count > 0 ? orderedForEnds[0].position : Vector3.zero),
+                        endPosition = endPoint != null ? endPoint.Position : (orderedForEnds.Count > 0 ? orderedForEnds[orderedForEnds.Count - 1].position : Vector3.zero)
+                    };
+                    if (startPoint == null || endPoint == null)
+                        Debug.LogWarning("[FlightDataVisualizer] Load planned path: Start or End point missing in scene; using first/last waypoint for path extent so full path is shown.");
+                }
+                else
+                {
+                    if (startPoint == null && orderedForEnds.Count > 0)
+                        _plannedPath.pathMetrics.startPosition = orderedForEnds[0].position;
+                    if (endPoint == null && orderedForEnds.Count > 0)
+                        _plannedPath.pathMetrics.endPosition = orderedForEnds[orderedForEnds.Count - 1].position;
                 }
 
                 // Build segments
@@ -833,13 +1119,24 @@ namespace Experiment
             if (pathMat.HasProperty("_BaseColor")) pathMat.SetColor("_BaseColor", _actualPathColor);
             if (pathMat.HasProperty("_Color")) pathMat.SetColor("_Color", _actualPathColor);
             line.material = pathMat;
-            line.startWidth = _pathLineWidth;
-            line.endWidth = _pathLineWidth;
-            line.positionCount = _actualFlight.trajectory.Count;
+            float redWidth = _actualPathLineWidth > 0f ? _actualPathLineWidth : _pathLineWidth;
+            line.startWidth = redWidth;
+            line.endWidth = redWidth;
+
+            // Use full trajectory; LineRenderer has a max position count (e.g. 32767), so clamp only if exceeded
+            const int maxLinePositions = 32767;
+            int totalPoints = _actualFlight.trajectory.Count;
+            int positionsToRender = totalPoints;
+            if (totalPoints > maxLinePositions)
+            {
+                positionsToRender = maxLinePositions;
+                Debug.LogWarning($"[FlightDataVisualizer] Trajectory has {totalPoints} points; LineRenderer is limited to {maxLinePositions}. Path will be truncated. Consider sub-sampling the loaded file.");
+            }
+            line.positionCount = positionsToRender;
 
             Vector3 minPos = _actualFlight.trajectory[0].position + offset;
             Vector3 maxPos = minPos;
-            for (int i = 0; i < _actualFlight.trajectory.Count; i++)
+            for (int i = 0; i < positionsToRender; i++)
             {
                 Vector3 p = _actualFlight.trajectory[i].position + offset;
                 if (useLocal)
@@ -856,7 +1153,7 @@ namespace Experiment
                 line.transform.parent.gameObject.SetActive(true);
             _actualPathLines.Add(line);
 
-            Debug.Log($"[FlightDataVisualizer] Rendered actual path: {_actualFlight.trajectory.Count} points, color: RED. Offset=({offset.x:F2},{offset.y:F2},{offset.z:F2}). World bounds: min=({minPos.x:F2},{minPos.y:F2},{minPos.z:F2}) max=({maxPos.x:F2},{maxPos.y:F2},{maxPos.z:F2}). Line active={line.gameObject.activeInHierarchy}, width={_pathLineWidth}");
+            Debug.Log($"[FlightDataVisualizer] Rendered actual path: {_actualFlight.trajectory.Count} points, color: RED. Offset=({offset.x:F2},{offset.y:F2},{offset.z:F2}). World bounds: min=({minPos.x:F2},{minPos.y:F2},{minPos.z:F2}) max=({maxPos.x:F2},{maxPos.y:F2},{maxPos.z:F2}). Line active={line.gameObject.activeInHierarchy}, width={redWidth}");
         }
 
         private void RenderWaypoints()
@@ -933,6 +1230,89 @@ namespace Experiment
         #endregion
 
         #region Helper Methods
+
+        /// <summary>Build trajectory (red path) from planned data. Prefers detailedSegments (connection order); else pathMetrics + detailedWaypoints.</summary>
+        private static List<TrajectoryPoint> BuildTrajectoryFromPlannedData(PathMetrics pathMetrics, List<WaypointData> detailedWaypoints, List<SegmentData> detailedSegments)
+        {
+            var fromSegments = BuildTrajectoryFromDetailedSegments(detailedSegments);
+            if (fromSegments != null && fromSegments.Count >= 2)
+                return fromSegments;
+            return BuildTrajectoryFromPathMetricsAndWaypoints(pathMetrics, detailedWaypoints);
+        }
+
+        /// <summary>Build trajectory from detailedSegments in order (connection/route order).</summary>
+        private static List<TrajectoryPoint> BuildTrajectoryFromDetailedSegments(List<SegmentData> detailedSegments)
+        {
+            var valid = (detailedSegments ?? new List<SegmentData>()).Where(s => !s.wasBlocked).ToList();
+            if (valid.Count == 0) return null;
+            var trajectory = new List<TrajectoryPoint>();
+            float t = 0f;
+            trajectory.Add(new TrajectoryPoint { time = t, position = valid[0].fromPos, velocity = Vector3.zero });
+            foreach (var seg in valid)
+            {
+                t += Vector3.Distance(seg.fromPos, seg.toPos);
+                trajectory.Add(new TrajectoryPoint { time = t, position = seg.toPos, velocity = Vector3.zero });
+            }
+            return trajectory;
+        }
+
+        /// <summary>Build trajectory from pathMetrics + detailedWaypoints: start → waypoints (by id) → end.</summary>
+        private static List<TrajectoryPoint> BuildTrajectoryFromPathMetricsAndWaypoints(PathMetrics pathMetrics, List<WaypointData> detailedWaypoints)
+        {
+            if (pathMetrics == null) return null;
+            var points = new List<Vector3>();
+            points.Add(pathMetrics.startPosition);
+            var ordered = (detailedWaypoints ?? new List<WaypointData>()).Where(w => !w.wasDeleted).OrderBy(w => w.id).ToList();
+            foreach (var w in ordered)
+                points.Add(w.position);
+            points.Add(pathMetrics.endPosition);
+            if (points.Count < 2) return null;
+            float t = 0f;
+            var trajectory = new List<TrajectoryPoint>();
+            for (int i = 0; i < points.Count; i++)
+            {
+                if (i > 0) t += Vector3.Distance(points[i - 1], points[i]);
+                trajectory.Add(new TrajectoryPoint { time = t, position = points[i], velocity = Vector3.zero });
+            }
+            return trajectory;
+        }
+
+        /// <summary>Resolve pathway origin transform by name. Uses _pathwayOrigin if name matches or finds by GameObject name.</summary>
+        private Transform ResolvePathwayOrigin(string modelOriginName)
+        {
+            if (_pathwayOrigin != null && (string.IsNullOrEmpty(modelOriginName) || _pathwayOrigin.gameObject.name == modelOriginName))
+                return _pathwayOrigin;
+            if (!string.IsNullOrEmpty(modelOriginName))
+            {
+                var go = GameObject.Find(modelOriginName);
+                if (go != null) return go.transform;
+            }
+            return _pathwayOrigin;
+        }
+
+        /// <summary>Convert all positions in planned path from model local space to world space.</summary>
+        private void ConvertPlannedPathFromModelLocalToWorld(PlannedPathData path, Transform origin)
+        {
+            if (path == null || origin == null) return;
+            if (path.pathMetrics != null)
+            {
+                path.pathMetrics.startPosition = origin.TransformPoint(path.pathMetrics.startPosition);
+                path.pathMetrics.endPosition = origin.TransformPoint(path.pathMetrics.endPosition);
+            }
+            if (path.detailedWaypoints != null)
+            {
+                foreach (var w in path.detailedWaypoints)
+                    w.position = origin.TransformPoint(w.position);
+            }
+            if (path.detailedSegments != null)
+            {
+                foreach (var s in path.detailedSegments)
+                {
+                    s.fromPos = origin.TransformPoint(s.fromPos);
+                    s.toPos = origin.TransformPoint(s.toPos);
+                }
+            }
+        }
 
         /// <summary>Returns the world position used as origin (path start when Origin At Start Point is ON).</summary>
         private Vector3 GetVisualizationOrigin()
@@ -1105,6 +1485,88 @@ namespace Experiment
             }
             _waypointMarkers.Clear();
         }
+
+        #region Console debug tests
+
+        /// <summary>Log System2 / coordinate origin: visualization origin and environment center. Coordinates in the app are Unity world space (origin at scene 0,0,0).</summary>
+        [ContextMenu("Debug: Log System2 / coordinate origin")]
+        public void DebugLogSystem2Origin()
+        {
+            const string tag = "[FlightDataVisualizer] DEBUG Origin";
+            Vector3 visOrigin = GetVisualizationOrigin();
+            Debug.Log($"{tag} Visualization origin (path start when Origin At Start Point is ON): {visOrigin}");
+            Debug.Log($"{tag} Coordinates are in Unity world space. Scene origin = (0,0,0). Path/waypoint JSON can be world-space or model-local (see metadata.coordinateSpace).");
+            var modelRoot = GameObject.Find("System 2 Model") ?? GameObject.Find("6.02.2026");
+            if (modelRoot != null)
+                Debug.Log($"{tag} Model '{modelRoot.name}' root found: world position (its origin) = {modelRoot.transform.position}. Pathway Origin set = {_pathwayOrigin != null}.");
+            else
+                Debug.Log($"{tag} No GameObject 'System 2 Model' or '6.02.2026' in hierarchy. Assign Pathway Origin in Inspector for model-relative coordinates.");
+        }
+
+        /// <summary>Log loaded path stats to find why only small distance shows: point count, first/last, computed total length, pathMetrics if present.</summary>
+        [ContextMenu("Debug: Log loaded path stats")]
+        public void DebugLogLoadedPathStats()
+        {
+            const string tag = "[FlightDataVisualizer] DEBUG PathStats";
+            // Actual path (red trajectory)
+            if (_actualFlight != null && _actualFlight.trajectory != null)
+            {
+                int n = _actualFlight.trajectory.Count;
+                Debug.Log($"{tag} === ACTUAL PATH (red) === Point count: {n}");
+                if (n > 0)
+                {
+                    var first = _actualFlight.trajectory[0].position;
+                    var last = _actualFlight.trajectory[n - 1].position;
+                    float computedLength = 0f;
+                    Vector3 minP = first, maxP = first;
+                    for (int i = 0; i < n - 1; i++)
+                    {
+                        float seg = Vector3.Distance(_actualFlight.trajectory[i].position, _actualFlight.trajectory[i + 1].position);
+                        computedLength += seg;
+                        var p = _actualFlight.trajectory[i + 1].position;
+                        minP = Vector3.Min(minP, p);
+                        maxP = Vector3.Max(maxP, p);
+                    }
+                    Debug.Log($"{tag} First position: {first}, Last position: {last}");
+                    Debug.Log($"{tag} Computed total length (sum of segments): {computedLength:F3} m");
+                    Debug.Log($"{tag} Bounds min: {minP}, max: {maxP}");
+                }
+            }
+            else
+                Debug.Log($"{tag} No actual path loaded (trajectory null or empty).");
+            // Planned path (cyan)
+            if (_plannedPath != null)
+            {
+                Debug.Log($"{tag} === PLANNED PATH (cyan) === Waypoints: {(_plannedPath.detailedWaypoints?.Count ?? 0)}, Segments in data: {(_plannedPath.detailedSegments?.Count ?? 0)}");
+                if (_plannedPath.pathMetrics != null)
+                {
+                    var pm = _plannedPath.pathMetrics;
+                    Debug.Log($"{tag} pathMetrics.totalLength3D (from file): {pm.totalLength3D:F3} m, segmentCount: {pm.segmentCount}");
+                    Debug.Log($"{tag} pathMetrics.startPosition: {pm.startPosition}, endPosition: {pm.endPosition}");
+                }
+                else
+                    Debug.Log($"{tag} pathMetrics is null (e.g. loaded from session with no start/end).");
+                if (_plannedPath.detailedWaypoints != null && _plannedPath.detailedWaypoints.Count > 0)
+                {
+                    var ordered = _plannedPath.detailedWaypoints.Where(w => !w.wasDeleted).OrderBy(w => w.id).ToList();
+                    float computedPlanned = 0f;
+                    if (_plannedPath.pathMetrics != null)
+                    {
+                        if (ordered.Count > 0)
+                            computedPlanned += Vector3.Distance(_plannedPath.pathMetrics.startPosition, ordered[0].position);
+                        for (int i = 0; i < ordered.Count - 1; i++)
+                            computedPlanned += Vector3.Distance(ordered[i].position, ordered[i + 1].position);
+                        if (ordered.Count > 0)
+                            computedPlanned += Vector3.Distance(ordered[ordered.Count - 1].position, _plannedPath.pathMetrics.endPosition);
+                    }
+                    Debug.Log($"{tag} Computed full planned path length (start→waypoints→end): {computedPlanned:F3} m");
+                }
+            }
+            else
+                Debug.Log($"{tag} No planned path loaded.");
+        }
+
+        #endregion
 
         #endregion
     }

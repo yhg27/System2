@@ -2,6 +2,8 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.XR.Interaction.Toolkit;
 
+#pragma warning disable CS0618 // ContinuousMoveProviderBase is obsolete in XRI 3.0; use ContinuousMoveProvider when you upgrade the package.
+
 public class PlayerVerticalThruster : MonoBehaviour
 {
     [Header("Rig root to move (XR Origin / XR Rig)")]
@@ -258,3 +260,5 @@ public class PlayerVerticalThruster : MonoBehaviour
         }
     }
 }
+
+#pragma warning restore CS0618

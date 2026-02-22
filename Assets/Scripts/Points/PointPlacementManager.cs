@@ -820,8 +820,17 @@ namespace Points
 		
 		foreach (Collider col in nearbyColliders)
 		{
-			// Calculate distance to closest point on collider surface
-			Vector3 closestPoint = col.ClosestPoint(ghostPos);
+			// ClosestPoint is only supported for Box, Sphere, Capsule, and *convex* MeshCollider.
+			// Use bounds for MeshCollider (convex or not) and any other type to avoid runtime warnings.
+			Vector3 closestPoint;
+			if (IsClosestPointSupported(col))
+			{
+				closestPoint = col.ClosestPoint(ghostPos);
+			}
+			else
+			{
+				closestPoint = col.bounds.ClosestPoint(ghostPos);
+			}
 			float distance = Vector3.Distance(ghostPos, closestPoint);
 			
 			// If within drone radius, this is a collision
@@ -860,6 +869,18 @@ namespace Points
 		
 		return hasCollision;
 	}
+
+		/// <summary>
+		/// Physics.ClosestPoint is only valid for BoxCollider, SphereCollider, CapsuleCollider, and convex MeshCollider.
+		/// We only use it for primitive colliders; MeshCollider (convex or not) and other types use bounds.ClosestPoint.
+		/// </summary>
+		private static bool IsClosestPointSupported(Collider col)
+		{
+			if (col == null) return false;
+			// Explicitly exclude MeshCollider: non-convex triggers "ClosestPoint can only be used with..." warning.
+			if (col is MeshCollider) return false;
+			return col is BoxCollider || col is SphereCollider || col is CapsuleCollider;
+		}
 
 		internal void UpdateReadout(string text)
 		{

@@ -95,17 +95,15 @@ namespace Player
 			// Auto-find environment center if not set
 			if (_environmentCenter == null)
 			{
-				// Try to find by name
-				GameObject envObj = GameObject.Find("18.11.2025 Corridor");
+				// Try to find by name (prefer System 2 Model / 6.02.2026 if present)
+				GameObject envObj = GameObject.Find("System 2 Model") ?? GameObject.Find("6.02.2026");
 				if (envObj == null)
-				{
+					envObj = GameObject.Find("18.11.2025 Corridor");
+				if (envObj == null)
 					envObj = GameObject.Find("28.11.2025 L shape");
-				}
 				if (envObj == null)
-				{
 					envObj = GameObject.Find("27.11.2025 staircase");
-				}
-				
+
 				if (envObj != null)
 				{
 					_environmentCenter = envObj.transform;
@@ -201,7 +199,12 @@ namespace Player
 				targetCameraPos.y -= cameraLocalY;
 				
 				_xrOrigin.MoveCameraToWorldLocation(targetCameraPos);
-				_xrOrigin.MatchOriginUpCameraForward(Vector3.up, anchor.forward);
+				// Face player 180° from anchor forward (opposite direction)
+				Vector3 oppositeForward = -anchor.forward;
+				oppositeForward.y = 0f;
+				if (oppositeForward.sqrMagnitude < 0.01f) oppositeForward = -Vector3.forward;
+				oppositeForward.Normalize();
+				_xrOrigin.MatchOriginUpCameraForward(Vector3.up, oppositeForward);
 				
 				Debug.Log($"[ViewModeManager] RoomView setup complete. Position: {targetCameraPos}");
 			}

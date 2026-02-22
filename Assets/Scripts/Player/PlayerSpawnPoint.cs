@@ -64,7 +64,12 @@ namespace Player
 			
 			// Move the camera to the adjusted position
 			_xrOrigin.MoveCameraToWorldLocation(targetCameraPos);
-			_xrOrigin.MatchOriginUpCameraForward(Vector3.up, _spawnTransform.forward);
+			// Face player 180° from spawn forward (opposite direction)
+			Vector3 oppositeForward = -_spawnTransform.forward;
+			oppositeForward.y = 0f;
+			if (oppositeForward.sqrMagnitude < 0.01f) oppositeForward = -Vector3.forward;
+			oppositeForward.Normalize();
+			_xrOrigin.MatchOriginUpCameraForward(Vector3.up, oppositeForward);
 			
 			// Wait and verify
 			yield return null;

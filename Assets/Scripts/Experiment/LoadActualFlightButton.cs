@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.UI;
 using System.Collections.Generic;
@@ -96,7 +97,10 @@ namespace Experiment
             }
         }
 
-        /// <summary>Build list of available JSON files (default folder + persistentDataPath folders), most recent first. Same logic as former file browser.</summary>
+        /// <summary>Preferred filenames so the right file loads. First match wins. Trial files with full dronePlannedMovement preferred.</summary>
+        private static readonly string[] PreferredFileNames = { "P01_System2_Planned path_20260219_005115.json", "20260218_example2.json", "example_path2.json", "example_path1.json" };
+
+        /// <summary>Build list of available JSON files (default folder + persistentDataPath folders). Prefers 20260218_example2.json if present, otherwise most recent first.</summary>
         private List<string> GetAvailableFlightFiles()
         {
             var list = new List<string>();
@@ -112,6 +116,17 @@ namespace Experiment
                 if (!Directory.Exists(searchPath)) continue;
                 foreach (var f in Directory.GetFiles(searchPath, _fileExtension))
                     if (!list.Contains(f)) list.Add(f);
+            }
+            foreach (string preferredName in PreferredFileNames)
+            {
+                string preferred = list.FirstOrDefault(f => string.Equals(Path.GetFileName(f), preferredName, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(preferred))
+                {
+                    list.Remove(preferred);
+                    list.Insert(0, preferred);
+                    Debug.Log($"[LoadActualFlightButton] Preferring simple-format file: {Path.GetFileName(preferred)}");
+                    return list;
+                }
             }
             return list.OrderByDescending(f => File.GetLastWriteTime(f)).ToList();
         }
