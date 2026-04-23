@@ -1,23 +1,23 @@
 # ninja log v5
-2435	2527	1767887510620389317	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libgame.so	6952bf6fb16b6b29
-0	2435	1767887510528121464	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	3ebc174de8c276da
-2	2341	1767887510433661614	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	bb502f4c820f9d01
-6	2144	1767887510235210595	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	1485c9651b31800f
-1	2068	1767887510157631594	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	103de4f609862ac4
-1	1963	1767887510053877759	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	ff94c4cbbd7913a7
-3	1868	1767887509954707999	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	98a93d22a9756c2b
-1	1835	1767887509922234343	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	e988b26f77534b0
-492	601	1767887508693736043	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libswappywrapper.so	222f4c4269905d94
-4	1883	1767887509975024342	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	7c306e64f62f6c14
-6	491	1767887508587214754	FramePacing/CMakeFiles/swappywrapper.dir/UnitySwappyWrapper.cpp.o	8e5ff931dd4f6e18
 21	26616	1768392295849454785	FramePacing/CMakeFiles/swappywrapper.dir/UnitySwappyWrapper.cpp.o	8e5ff931dd4f6e18
-17	27612	1768392296845184414	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	98a93d22a9756c2b
-16	27717	1768392296949839862	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	e988b26f77534b0
-15	27731	1768392296964168700	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	ff94c4cbbd7913a7
 18	27804	1768392297036416721	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	7c306e64f62f6c14
-15	27880	1768392297113445827	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	103de4f609862ac4
+26617	37197	1768392306435441179	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libswappywrapper.so	222f4c4269905d94
+16	27717	1768392296949839862	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	e988b26f77534b0
+17	27612	1768392296845184414	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	98a93d22a9756c2b
+15	27731	1768392296964168700	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	ff94c4cbbd7913a7
 19	27894	1768392297128653832	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	1485c9651b31800f
 17	28063	1768392297297438674	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	bb502f4c820f9d01
 14	28224	1768392297458868014	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	3ebc174de8c276da
-26617	37197	1768392306435441179	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libswappywrapper.so	222f4c4269905d94
+15	27880	1768392297113445827	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	103de4f609862ac4
 28224	37199	1768392306436884804	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libgame.so	6952bf6fb16b6b29
+5	1034	1772707076055788462	FramePacing/CMakeFiles/swappywrapper.dir/UnitySwappyWrapper.cpp.o	8e5ff931dd4f6e18
+1034	1525	1772707076546541291	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libswappywrapper.so	222f4c4269905d94
+1	3569	1772707078589722303	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	ff94c4cbbd7913a7
+3	3674	1772707078694706135	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	98a93d22a9756c2b
+2	3712	1772707078734566716	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	e988b26f77534b0
+3	3714	1772707078736583686	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	7c306e64f62f6c14
+1	3905	1772707078927674211	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	103de4f609862ac4
+4	4018	1772707079041612370	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	1485c9651b31800f
+2	4286	1772707079308888733	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	bb502f4c820f9d01
+0	4443	1772707079465709012	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	3ebc174de8c276da
+4444	4576	1772707079598462810	/Users/hany/Drone Project/System2_repo/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/5635u511/obj/arm64-v8a/libgame.so	6952bf6fb16b6b29
